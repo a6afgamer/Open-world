@@ -1,1 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Neon Coast</title>
+<style>
+body{margin:0;overflow:hidden;font-family:system-ui,sans-serif;color:#fff;touch-action:none;user-select:none}
+#hud,#msg,#map{position:fixed;text-shadow:0 1px 3px #000}
+#hud{top:10px;left:12px;font-weight:700;font-size:18px}
+#msg{top:90px;width:100%;text-align:center}
+#map{right:10px;top:10px;border:2px solid #fff;border-radius:8px;background:#333}
+#pad{position:fixed;bottom:16px;left:0;right:0;display:flex;justify-content:space-between;padding:0 12px}
+button{width:58px;height:58px;margin:2px;border:0;border-radius:50%;background:#0008;color:#fff;font-size:18px}
+</style>
+</head>
+<body>
+<div id="hud"></div><div id="msg"></div>
+<canvas id="map" width="125" height="125"></canvas>
+<div id="pad">
+  <div><button data-k="a">◀</button><button data-k="d">▶</button></div>
+  <div><button data-k="e">Car</button><button data-k="s">▼</button><button data-k="w">▲</button></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const CELL=60, N=8, SIZE=N*CELL+20;
+const rand=(a,b)=>a+Math.random()*(b-a);
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0xf29e7a);
+scene.fog=new THREE.Fog(0xf29e7a,100,330);
+const cam=new THREE.PerspectiveCamera(65,innerWidth/innerHeight,.5,500);
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);
+document.body.prepend(renderer.domElement);
+onresize=()=>{cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)};
+scene.add(new THREE.HemisphereLight(0xffe0d0,0x334466,1.1));
 
+function box(w,h,d,color,x,y,z,parent=scene){
+  const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshLambertMaterial({color}));
+  m.position.set(x,y,z);parent.add(m);return m;
+}
+
+// City: each cell has a road (0-20), sidewalk and a block
+box(SIZE,1,SIZE,0x44444c,SIZE/2,-.5,SIZE/2);
+const parks=new Set(['1,2','5,5','6,1']);
+for(let i=0;i<N;i++)for(let j=0;j<N;j++){
+  const x=i*CELL+40,z=j*CELL+40,park=parks.has(i+','+j);
+  box(40,.2,40,park?0x4e9a58:0xb9b2aa,x,.1,z);
+  if(!park)box(32,rand(10,45),32,[0x2ec4b6,0xff6b8b,0xf4d35e,0x7b6cf6,0xe8e8e8][(i*3+j)%5],x,0,z).geometry.translate(0,12,0);
+}
+function solid(x,z){
+  if(x<1||z<1||x>SIZE-1||z>SIZE-1)return true;
+  const i=Math.floor(x/CELL),j=Math.floor(z/CELL),mx=x%CELL,mz=z%CELL;
+  return !parks.has(i+','+j)&&i<N&&j<N&&mx>23&&mx<57&&mz>23&&mz<57;
+}
+
+function makeCar(color,x,z,a=0){
+  const g=new THREE.Group();
+  box(2.4,.9,4.6,color,0,1,0,g);box(2.1,.8,2.2,0x223344,0,1.8,-.3,g);
+  for(const sx of[-1.2,1.2])for(const sz of[-1.5,1.5])box(.5,.9,.9,0x111111,sx,.5,sz,g);
+  g.position.set(x,0,z);g.rotation.y=a;scene.add(g);
+  return {m:g,speed:0};
+}
+function makePerson(color,x,z){
+  const g=new THREE.Group();
+  box(.9,1.3,.6,color,0,1.4,0,g);box(.7,.7,.7,0xc98f6b,0,2.4,0,g);box(.7,.8,.5,0x222233,0,.4,0,g);
+  g.position.set(x,0,z);scene.add(g);return g;
+}
+
+const player=makePerson(0xff3366,10,30);
+const cars=[],traffic=[],peds=[],cops=[];
+for(let i=0;i<20;i++)cars.push(makeCar(Math.random()*0xffffff,(i%N)*CELL+4,rand(30,SIZE-30)));
+cars.push(makeCar(0xff2222,10,40));
+for(let i=0;i<14;i++){
+  const dir=i%2?1:-1;
+  const c=makeCar(0x3388ff,(i%N)*CELL+(dir>0?7:14),rand(0,SIZE),dir>0?0:Math.PI);
+  c.dir=dir;traffic.push(c);
+}
+for(let i=0;i<60;i++){
+  const p=makePerson(Math.random()*0xffffff,Math.floor(rand(0,N))*CELL+21.5,rand(5,SIZE-5));
+  peds.push({m:p,dir:i%2?1:-1});
+}
+const marker=box(3,8,3,0x39ff88,0,4,0);
+marker.material.transparent=true;marker.material.opacity=.6;
+
+let car=null,cash=0,wanted=0,calm=0,caught=0,time=60,msgT=0;
+const keys={};
+function say(t){document.getElementById('msg').textContent=t;msgT=4}
+function newJob(){
+  marker.position.set(Math.floor(rand(0,N))*CELL+10,4,rand(10,SIZE-10));time=60;
+}
+function toggleCar(){
+  if(car){
+    const p=car.m.position;
+    for(const dx of[3,-3,0]){
+      if(!solid(p.x+dx,p.z)){player.position.set(p.x+dx,0,p.z);break}
+    }
+    car.speed=0;car=null;player.visible=true;return;
+  }
+  const all=cars.concat(traffic);
+  const c=all.find(c=>c.m.position.distanceTo(player.position)<6);
+  if(!c)return;
+  if(traffic.includes(c)){traffic.splice(traffic.indexOf(c),1);cars.push(c);crime()}
+  car=c;player.visible=false;
+}
+function crime(){
+  wanted=Math.min(5,wanted+1);calm=0;
+  if(cops.length<wanted){
+    const p=(car?car.m:player).position;
+    const x=Math.floor(p.x/CELL)*CELL+10;
+    const c=makeCar(0x111133,x,p.z>SIZE/2?p.z-80:p.z+80);
+    box(1.4,.3,.5,0xff0000,0,2.4,-.3,c.m);cops.push(c);
+  }
+}
+function clearPolice(){cops.forEach(c=>scene.remove(c.m));cops.length=0;wanted=0;caught=0}
+
+function press(k,on){
+  k=k.toLowerCase().replace('arrowup','w').replace('arrowdown','s').replace('arrowleft','a').replace('arrowright','d');
+  if(k==='e'&&on&&!keys.e)toggleCar();
+  keys[k]=on;
+}
+onkeydown=e=>press(e.key,true);
+onkeyup=e=>press(e.key,false);
+document.querySelectorAll('button').forEach(b=>{
+  b.onpointerdown=()=>press(b.dataset.k,true);
+  b.onpointerup=b.onpointerleave=b.onpointercancel=()=>press(b.dataset.k,false);
+});
+
+function move(obj,a,dist){
+  const x=obj.position.x+Math.sin(a)*dist,z=obj.position.z+Math.cos(a)*dist;
+  if(solid(x,z))return false;
+  obj.position.x=x;obj.position.z=z;return true;
+}
+
+function update(dt){
+  const fwd=(keys.w?1:0)-(keys.s?1:0),turn=(keys.a?1:0)-(keys.d?1:0);
+  const me=car?car.m:player;
+  if(car){
+    car.speed+=fwd*25*dt;
+    car.speed*=Math.pow(.6,dt);
+    car.speed=Math.max(-12,Math.min(40,car.speed));
+    me.rotation.y+=turn*2*dt*Math.max(-1,Math.min(1,car.speed/10));
+    if(!move(me,me.rotation.y,car.speed*dt))car.speed*=-.3;
+  }else{
+    me.rotation.y+=turn*3*dt;
+    move(me,me.rotation.y,fwd*10*dt);
+  }
+
+  for(const c of traffic){
+    const p=c.m.position;
+    if(p.distanceTo(me.position)>8)p.z=(p.z+c.dir*14*dt+SIZE)%SIZE;
+  }
+  for(const p of peds){
+    p.m.position.z+=p.dir*2*dt;
+    if(p.m.position.z<3||p.m.position.z>SIZE-3)p.dir*=-1;
+    if(car&&Math.abs(car.speed)>8&&p.m.position.distanceTo(me.position)<2.5){
+      p.m.position.z=rand(5,SIZE-5);crime();
+    }
+  }
+
+  let near=999,touching=false;
+  for(const c of cops){
+    const p=c.m.position,dx=me.position.x-p.x,dz=me.position.z-p.z,d=Math.hypot(dx,dz);
+    near=Math.min(near,d);
+    if(d<6)touching=true;
+    if(d>4){
+      c.m.rotation.y=Math.atan2(dx,dz);
+      const s=(16+wanted*3)*dt;
+      if(!move(c.m,c.m.rotation.y,s)){
+        if(!move(c.m,dx>0?Math.PI/2:-Math.PI/2,s))move(c.m,dz>0?0:Math.PI,s);
+      }
+    }
+  }
+  caught=touching&&(!car||Math.abs(car.speed)<5)?caught+dt:0;
+  if(caught>2){
+    if(car)toggleCar();
+    clearPolice();cash=Math.max(0,cash-200);player.position.set(10,0,30);say('Busted! You paid $200.');
+  }
+  calm=near>70?calm+dt:0;
+  if(wanted&&calm>10){clearPolice();say('You lost the police.')}
+
+  time-=dt;
+  marker.rotation.y+=dt;
+  if(me.position.distanceTo(new THREE.Vector3(marker.position.x,0,marker.position.z))<5){
+    cash+=500;say('Delivery done: +$500');newJob();
+  }else if(time<0){say('Too slow. New delivery.');newJob()}
+
+  const a=me.rotation.y,back=car?14:10;
+  cam.position.lerp(new THREE.Vector3(me.position.x-Math.sin(a)*back,car?8:7,me.position.z-Math.cos(a)*back),1-Math.pow(.01,dt));
+  cam.lookAt(me.position.x,2,me.position.z);
+
+  if((msgT-=dt)<0)document.getElementById('msg').textContent='';
+  document.getElementById('hud').innerHTML=`$${cash}<br>${'★'.repeat(wanted)}${'☆'.repeat(5-wanted)}<br>Delivery: ${Math.ceil(time)}s`;
+  drawMap(me);
+}
+
+const map=document.getElementById('map').getContext('2d');
+function drawMap(me){
+  const s=125/SIZE;
+  map.clearRect(0,0,125,125);
+  const dot=(o,color,r)=>{map.fillStyle=color;map.fillRect(125-o.position.x*s-r/2,125-o.position.z*s-r/2,r,r)};
+  dot(marker,'#39ff88',8);cops.forEach(c=>dot(c.m,'#f33',5));dot(me,'#fff',6);
+}
+
+newJob();say('Drive to the green beam. E or Car to get in.');
+let last=performance.now();
+(function loop(now=last){
+  const dt=Math.min(.05,Math.max(0,(now-last)/1000));last=now;
+  update(dt);renderer.render(scene,cam);requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
